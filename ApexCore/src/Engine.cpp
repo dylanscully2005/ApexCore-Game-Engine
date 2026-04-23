@@ -4,6 +4,7 @@
 #include <thread>
 #include <vector>
 #include <cstdlib>
+#include <fstream> 
 
 // 2. Engine and Third-Party headers
 #include "Engine.h"
@@ -55,13 +56,12 @@ namespace Apex {
         CreateSwapchain();
         CreateImageViews();
 
-        // --- NEW GRAPHICS PIPELINE STEPS ---
         CreateRenderPass();
+        CreateGraphicsPipeline(); 
         CreateCommandPool();
         InitImGui();
     }
 
-    // --- THE MISSING HARDWARE FUNCTIONS RESTORED ---
     void Engine::CreateSurface() {
         if (glfwCreateWindowSurface(m_Instance, m_Window, nullptr, &m_Surface) != VK_SUCCESS) {
             std::cerr << "[ApexCore FATAL] Failed to create window surface!" << std::endl;
@@ -162,7 +162,6 @@ namespace Apex {
         }
         std::cout << "[ApexCore] Image Views created." << std::endl;
     }
-    // ------------------------------------------------
 
     void Engine::CreateRenderPass() {
         VkAttachmentDescription colorAttachment{};
@@ -191,6 +190,132 @@ namespace Apex {
 
         vkCreateRenderPass(m_Device, &renderPassInfo, nullptr, &m_RenderPass);
         std::cout << "[ApexCore] Render Pass created." << std::endl;
+    }
+
+    std::vector<char> Engine::ReadFile(const std::string& filename) {
+        std::ifstream file(filename, std::ios::ate | std::ios::binary);
+        if (!file.is_open()) {
+            std::cerr << "[ApexCore FATAL] Failed to open shader file: " << filename << std::endl;
+            throw std::runtime_error("failed to open file!");
+        }
+        size_t fileSize = (size_t)file.tellg();
+        std::vector<char> buffer(fileSize);
+        file.seekg(0);
+        file.read(buffer.data(), fileSize);
+        file.close();
+        return buffer;
+    }
+
+    VkShaderModule Engine::CreateShaderModule(const std::vector<char>& code) {
+        VkShaderModuleCreateInfo createInfo{};
+        createInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        createInfo.codeSize = code.size();
+        createInfo.pCode = reinterpret_cast<const uint32_t*>(code.data());
+
+        VkShaderModule shaderModule;
+        if (vkCreateShaderModule(m_Device, &createInfo, nullptr, &shaderModule) != VK_SUCCESS) {
+            std::cerr << "[ApexCore FATAL] Failed to create shader module!" << std::endl;
+            throw std::runtime_error("failed to create shader module!");
+        }
+        return shaderModule;
+    }
+
+    void Engine::CreateGraphicsPipeline() {
+        auto vertShaderCode = ReadFile("C:/Users/Dylan/OneDrive/Desktop/ApexCore_project/ApexCore/shaders/triangle.vert.spv");
+        auto fragShaderCode = ReadFile("C:/Users/Dylan/OneDrive/Desktop/ApexCore_project/ApexCore/shaders/triangle.frag.spv");
+
+        VkShaderModule vertShaderModule = CreateShaderModule(vertShaderCode);
+        VkShaderModule fragShaderModule = CreateShaderModule(fragShaderCode);
+
+        VkPipelineShaderStageCreateInfo vertShaderStageInfo{};
+        vertShaderStageInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        vertShaderStageInfo.stage = VK_SHADER_STAGE_VERTEX_BIT;
+        vertShaderStageInfo.module = vertShaderModule;
+        vertShaderStageInfo.pName = "main";
+
+        VkPipelineShaderStageCreateInfo fragShaderStageInfo{};
+        fragShaderStageInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        fragShaderStageInfo.stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        fragShaderStageInfo.module = fragShaderModule;
+        fragShaderStageInfo.pName = "main";
+
+        VkPipelineShaderStageCreateInfo shaderStages[] = {vertShaderStageInfo, fragShaderStageInfo};
+
+        std::vector<VkDynamicState> dynamicStates = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+        VkPipelineDynamicStateCreateInfo dynamicState{};
+        dynamicState.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+        dynamicState.dynamicStateCount = static_cast<uint32_t>(dynamicStates.size());
+        dynamicState.pDynamicStates = dynamicStates.data();
+
+        VkPipelineVertexInputStateCreateInfo vertexInputInfo{};
+        vertexInputInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+        vertexInputInfo.vertexBindingDescriptionCount = 0;
+        vertexInputInfo.vertexAttributeDescriptionCount = 0;
+
+        VkPipelineInputAssemblyStateCreateInfo inputAssembly{};
+        inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+        inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        inputAssembly.primitiveRestartEnable = VK_FALSE;
+
+        VkPipelineViewportStateCreateInfo viewportState{};
+        viewportState.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+        viewportState.viewportCount = 1;
+        viewportState.scissorCount = 1;
+
+        VkPipelineRasterizationStateCreateInfo rasterizer{};
+        rasterizer.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+        rasterizer.depthClampEnable = VK_FALSE;
+        rasterizer.rasterizerDiscardEnable = VK_FALSE;
+        rasterizer.polygonMode = VK_POLYGON_MODE_FILL;
+        rasterizer.lineWidth = 1.0f;
+        rasterizer.cullMode = VK_CULL_MODE_BACK_BIT;
+        rasterizer.frontFace = VK_FRONT_FACE_CLOCKWISE;
+        rasterizer.depthBiasEnable = VK_FALSE;
+
+        VkPipelineMultisampleStateCreateInfo multisampling{};
+        multisampling.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+        multisampling.sampleShadingEnable = VK_FALSE;
+        multisampling.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+        VkPipelineColorBlendAttachmentState colorBlendAttachment{};
+        colorBlendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        colorBlendAttachment.blendEnable = VK_FALSE;
+
+        VkPipelineColorBlendStateCreateInfo colorBlending{};
+        colorBlending.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+        colorBlending.logicOpEnable = VK_FALSE;
+        colorBlending.attachmentCount = 1;
+        colorBlending.pAttachments = &colorBlendAttachment;
+
+        VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
+        pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+
+        if (vkCreatePipelineLayout(m_Device, &pipelineLayoutInfo, nullptr, &m_PipelineLayout) != VK_SUCCESS) {
+            throw std::runtime_error("failed to create pipeline layout!");
+        }
+
+        VkGraphicsPipelineCreateInfo pipelineInfo{};
+        pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+        pipelineInfo.stageCount = 2;
+        pipelineInfo.pStages = shaderStages;
+        pipelineInfo.pVertexInputState = &vertexInputInfo;
+        pipelineInfo.pInputAssemblyState = &inputAssembly;
+        pipelineInfo.pViewportState = &viewportState;
+        pipelineInfo.pRasterizationState = &rasterizer;
+        pipelineInfo.pMultisampleState = &multisampling;
+        pipelineInfo.pColorBlendState = &colorBlending;
+        pipelineInfo.pDynamicState = &dynamicState;
+        pipelineInfo.layout = m_PipelineLayout;
+        pipelineInfo.renderPass = m_RenderPass;
+        pipelineInfo.subpass = 0;
+
+        if (vkCreateGraphicsPipelines(m_Device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &m_GraphicsPipeline) != VK_SUCCESS) {
+            throw std::runtime_error("failed to create graphics pipeline!");
+        }
+        std::cout << "[ApexCore] 3D Graphics Pipeline Created!" << std::endl;
+
+        vkDestroyShaderModule(m_Device, fragShaderModule, nullptr);
+        vkDestroyShaderModule(m_Device, vertShaderModule, nullptr);
     }
 
     void Engine::CreateCommandPool() {
@@ -285,6 +410,9 @@ namespace Apex {
         ImGui_ImplGlfw_Shutdown();
         ImGui::DestroyContext();
 
+        if (m_PipelineLayout) vkDestroyPipelineLayout(m_Device, m_PipelineLayout, nullptr);
+        if (m_GraphicsPipeline) vkDestroyPipeline(m_Device, m_GraphicsPipeline, nullptr);
+
         if (m_Device != VK_NULL_HANDLE) {
             vkDestroySemaphore(m_Device, m_ImageAvailableSemaphore, nullptr);
             vkDestroySemaphore(m_Device, m_RenderFinishedSemaphore, nullptr);
@@ -314,7 +442,6 @@ namespace Apex {
         std::cout << "[ApexCore] All Vulkan Resources Cleaned Up Cleanly." << std::endl;
     }
 
-    // --- NEW INPUT FUNCTION (Separated from Run) ---
     void Engine::ProcessInput() {
         if (glfwGetKey(m_Window, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
             glfwSetWindowShouldClose(m_Window, true);
@@ -329,7 +456,6 @@ namespace Apex {
         if (glfwGetKey(m_Window, GLFW_KEY_D) == GLFW_PRESS) m_Steering = 1.0f;  
     }
 
-    // --- THE RUN LOOP ---
     void Engine::Run() {
         if (!m_Window) return;
         m_IsRunning = true;
@@ -352,7 +478,6 @@ namespace Apex {
             glfwPollEvents();
             ProcessInput(); 
 
-            // --- SEND INPUTS TO PHYSICS ---
             m_PhysicsSystem.SetInputs(m_Throttle, m_Steering);
 
             auto currentTime = clock::now();
@@ -400,6 +525,30 @@ namespace Apex {
 
             vkCmdBeginRenderPass(m_CommandBuffer, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
             
+            // --- NEW: DRAW THE 3D SCENE ---
+            // 1. Bind our new massive Graphics Pipeline
+            vkCmdBindPipeline(m_CommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_GraphicsPipeline);
+
+            // 2. Set the Viewport (The camera frame)
+            VkViewport viewport{};
+            viewport.x = 0.0f;
+            viewport.y = 0.0f;
+            viewport.width = (float)m_SwapchainExtent.width;
+            viewport.height = (float)m_SwapchainExtent.height;
+            viewport.minDepth = 0.0f;
+            viewport.maxDepth = 1.0f;
+            vkCmdSetViewport(m_CommandBuffer, 0, 1, &viewport);
+
+            // 3. Set the Scissor (Cut off anything rendering outside the window)
+            VkRect2D scissor{};
+            scissor.offset = {0, 0};
+            scissor.extent = m_SwapchainExtent;
+            vkCmdSetScissor(m_CommandBuffer, 0, 1, &scissor);
+
+            // 4. THE COMMAND: Draw 3 points, 1 instance, starting at index 0.
+            vkCmdDraw(m_CommandBuffer, 3, 1, 0, 0); 
+            // ------------------------------
+            
             ImGui_ImplVulkan_NewFrame();
             ImGui_ImplGlfw_NewFrame();
             ImGui::NewFrame();
@@ -412,13 +561,11 @@ namespace Apex {
             ImGui::Text("Accumulator Remainder: %.5f", accumulator);
             ImGui::Separator();
             
-            // --- DISPLAY LIVE TELEMETRY ---
             ImGui::Text("--- LIVE TELEMETRY ---");
             ImGui::Text("Throttle: %.1f", m_Throttle);
             ImGui::Text("Steering: %.1f", m_Steering);
             ImGui::Separator();
             
-            // --- DISPLAY DYNAMICS MATH ---
             ImGui::Text("--- VEHICLE DYNAMICS ---");
             ImGui::Text("Speed: %.1f km/h", m_PhysicsSystem.GetSpeedKMH());
             ImGui::Text("Heading: %.1f deg", m_PhysicsSystem.GetHeading());
@@ -455,7 +602,7 @@ namespace Apex {
             presentInfo.pImageIndices = &imageIndex;
 
             vkQueuePresentKHR(m_PresentQueue, &presentInfo);
-        } // <-- Closes the while loop
+        }
         vkDeviceWaitIdle(m_Device); 
-    } // <-- Closes the Run() function
-} // <-- Closes namespace Apex
+    }
+}

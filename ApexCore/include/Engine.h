@@ -1,6 +1,7 @@
 #pragma once
 #include "Physics.h"
 #include <vector>
+#include <string>
 
 // --- WINDOWS ARMOR ---
 #define WIN32_LEAN_AND_MEAN
@@ -31,6 +32,11 @@ namespace Apex {
         void CreateRenderPass();
         void CreateCommandPool();
         
+        // --- NEW PIPELINE FUNCTIONS ---
+        void CreateGraphicsPipeline();
+        static std::vector<char> ReadFile(const std::string& filename);
+        VkShaderModule CreateShaderModule(const std::vector<char>& code);
+        
         // Final Infrastructure Steps (The "Wiring")
         void CreateFramebuffers();  
         void CreateCommandBuffers();
@@ -56,17 +62,21 @@ namespace Apex {
         VkSwapchainKHR m_Swapchain;
         std::vector<VkImage> m_SwapchainImages;
         std::vector<VkImageView> m_SwapchainImageViews; 
-        std::vector<VkFramebuffer> m_Framebuffers; // Actual canvas containers
+        std::vector<VkFramebuffer> m_Framebuffers; 
         VkFormat m_SwapchainImageFormat;
         VkExtent2D m_SwapchainExtent;
 
         // VULKAN PIPELINE & COMMANDS
         VkRenderPass m_RenderPass;
         VkCommandPool m_CommandPool;
-        VkCommandBuffer m_CommandBuffer; // The instruction sheet
+        VkCommandBuffer m_CommandBuffer; 
         VkDescriptorPool m_DescriptorPool;
 
-        // SYNCHRONIZATION (The Traffic Lights)
+        // --- NEW PIPELINE VARIABLES ---
+        VkPipelineLayout m_PipelineLayout = VK_NULL_HANDLE;
+        VkPipeline m_GraphicsPipeline = VK_NULL_HANDLE;
+
+        // SYNCHRONIZATION
         VkSemaphore m_ImageAvailableSemaphore;
         VkSemaphore m_RenderFinishedSemaphore;
         VkFence m_InFlightFence;
@@ -74,6 +84,5 @@ namespace Apex {
         // --- INPUT STATE ---
         float m_Throttle = 0.0f;
         float m_Steering = 0.0f;
-
     };
 }
