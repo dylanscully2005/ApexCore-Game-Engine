@@ -1,0 +1,23 @@
+# --- CMake & Build Folders ---
+build/
+out/
+bin/
+*.dir/
+
+# --- Visual Studio & VS Code ---
+.vscode/
+.vs/
+*.user
+*.suo
+*.db
+
+# --- Compiled Binaries & Object Files ---
+*.exe
+*.dll
+*.lib
+*.obj
+*.pdb
+*.ilk
+
+# --- Third-Party Downloads (FetchContent) ---
+_deps/
