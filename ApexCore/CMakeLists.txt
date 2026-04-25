@@ -1,5 +1,4 @@
-# 1. Define the ImGui source files (Assuming FetchContent was used in the Master file)
-# If you haven't added the FetchContent to the Master CMake yet, let me know.
+# 1. Define the ImGui source files
 set(IMGUI_SRCS
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
@@ -17,26 +16,21 @@ add_library(ApexCore STATIC
 )
 
 # 3. Setup Include Directories
+# Added ${glm_SOURCE_DIR} so the compiler can find <glm/glm.hpp>
 target_include_directories(ApexCore PUBLIC 
     include
     ${imgui_SOURCE_DIR}
     ${imgui_SOURCE_DIR}/backends
+    ${glm_SOURCE_DIR}
 )
-
-# --- Download and Link GLFW ---
-include(FetchContent)
-FetchContent_Declare(
-    glfw
-    URL https://github.com/glfw/glfw/archive/refs/tags/3.3.8.zip
-    DOWNLOAD_EXTRACT_TIMESTAMP true
-)
-set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
-set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-FetchContent_MakeAvailable(glfw)
 
 # --- Find Vulkan ---
 find_package(Vulkan REQUIRED)
 
 # 4. Link Everything PUBLICly
-target_link_libraries(ApexCore PUBLIC glfw Vulkan::Vulkan)
+# Added 'glm' to the list of libraries
+target_link_libraries(ApexCore PUBLIC 
+    glfw 
+    Vulkan::Vulkan
+    glm
+)

@@ -1,4 +1,10 @@
 cmake_minimum_required(VERSION 3.15)
+
+# --- COMPATIBILITY FIXES ---
+# This tells modern CMake to allow older versions in third-party subprojects
+set(CMAKE_POLICY_DEFAULT_CMP0000 NEW)
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+
 project(ApexCore_Workspace)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -26,6 +32,14 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(imgui)
 
-# 3. Add subdirectories LAST
+# 3. Download GLM (Updated to version 1.0.1 for modern CMake support)
+FetchContent_Declare(
+    glm
+    URL https://github.com/g-truc/glm/archive/refs/tags/1.0.1.zip
+    DOWNLOAD_EXTRACT_TIMESTAMP true
+)
+FetchContent_MakeAvailable(glm)
+
+# 4. Add subdirectories LAST
 add_subdirectory(ApexCore)
 add_subdirectory(PrecisionApex)

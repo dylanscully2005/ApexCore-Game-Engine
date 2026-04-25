@@ -10,8 +10,48 @@
 
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp> // NEW: For 3D transformations
+#include <array>
 
 namespace Apex {
+
+    // --- VERTEX DATA STRUCTURE ---
+    struct Vertex {
+        glm::vec2 pos;
+        glm::vec3 color;
+
+        static VkVertexInputBindingDescription getBindingDescription() {
+            VkVertexInputBindingDescription bindingDescription{};
+            bindingDescription.binding = 0;
+            bindingDescription.stride = sizeof(Vertex);
+            bindingDescription.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+            return bindingDescription;
+        }
+
+        static std::array<VkVertexInputAttributeDescription, 2> getAttributeDescriptions() {
+            std::array<VkVertexInputAttributeDescription, 2> attributeDescriptions{};
+            attributeDescriptions[0].binding = 0;
+            attributeDescriptions[0].location = 0;
+            attributeDescriptions[0].format = VK_FORMAT_R32G32_SFLOAT;
+            attributeDescriptions[0].offset = offsetof(Vertex, pos);
+
+            attributeDescriptions[1].binding = 0;
+            attributeDescriptions[1].location = 1;
+            attributeDescriptions[1].format = VK_FORMAT_R32G32B32_SFLOAT;
+            attributeDescriptions[1].offset = offsetof(Vertex, color);
+
+            return attributeDescriptions;
+        }
+    };
+
+    // --- NEW: UNIFORM BUFFER OBJECT (3D Math Container) ---
+    struct UniformBufferObject {
+        alignas(16) glm::mat4 model;
+        alignas(16) glm::mat4 view;
+        alignas(16) glm::mat4 proj;
+    };
+
     class Engine {
     public:
         Engine();
@@ -32,12 +72,22 @@ namespace Apex {
         void CreateRenderPass();
         void CreateCommandPool();
         
-        // --- NEW PIPELINE FUNCTIONS ---
+        // --- NEW DESCRIPTOR & UBO FUNCTIONS ---
+        void CreateDescriptorSetLayout();
+        void CreateUniformBuffers();
+        void CreateDescriptorSets();
+        void UpdateUniformBuffer(float deltaTime);
+
+        // --- MEMORY FUNCTIONS ---
+        void CreateVertexBuffer();
+        uint32_t FindMemoryType(uint32_t typeFilter, VkMemoryPropertyFlags properties);
+
+        // --- PIPELINE FUNCTIONS ---
         void CreateGraphicsPipeline();
         static std::vector<char> ReadFile(const std::string& filename);
         VkShaderModule CreateShaderModule(const std::vector<char>& code);
         
-        // Final Infrastructure Steps (The "Wiring")
+        // Final Infrastructure Steps
         void CreateFramebuffers();  
         void CreateCommandBuffers();
         void CreateSyncObjects();
@@ -72,7 +122,19 @@ namespace Apex {
         VkCommandBuffer m_CommandBuffer; 
         VkDescriptorPool m_DescriptorPool;
 
-        // --- NEW PIPELINE VARIABLES ---
+        // --- NEW: DESCRIPTOR & UBO VARIABLES ---
+        VkDescriptorSetLayout m_DescriptorSetLayout;
+        VkDescriptorSet m_DescriptorSet;
+        
+        VkBuffer m_UniformBuffer;
+        VkDeviceMemory m_UniformBufferMemory;
+        void* m_UniformBufferMapped; // Persistent pointer for speed
+
+        // --- MEMORY VARIABLES ---
+        VkBuffer m_VertexBuffer;
+        VkDeviceMemory m_VertexBufferMemory;
+
+        // --- PIPELINE VARIABLES ---
         VkPipelineLayout m_PipelineLayout = VK_NULL_HANDLE;
         VkPipeline m_GraphicsPipeline = VK_NULL_HANDLE;
 

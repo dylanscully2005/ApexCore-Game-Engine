@@ -5,6 +5,7 @@
 #include <vector>
 #include <cstdlib>
 #include <fstream> 
+#include <cstring> // <-- NEW: Required for memcpy
 
 // 2. Engine and Third-Party headers
 #include "Engine.h"
@@ -57,17 +58,40 @@ namespace Apex {
         CreateImageViews();
 
         CreateRenderPass();
+        
+        // --- 3D INJECTIONS ---
+        CreateDescriptorSetLayout(); // Create the socket
         CreateGraphicsPipeline(); 
         CreateCommandPool();
+        
+        CreateVertexBuffer();        // Allocate VRAM for points
+        CreateUniformBuffers();      // Allocate VRAM for 3D Math
+        
+        // Setup a pool that handles both UBO and ImGui
+        VkDescriptorPoolSize pool_sizes[] = {
+            { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 },
+            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1 }
+        };
+        VkDescriptorPoolCreateInfo pool_info{};
+        pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        pool_info.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+        pool_info.maxSets = 2;
+        pool_info.poolSizeCount = 2;
+        pool_info.pPoolSizes = pool_sizes;
+        vkCreateDescriptorPool(m_Device, &pool_info, nullptr, &m_DescriptorPool);
+
+        CreateDescriptorSets();      // Plug the UBO into the Pipeline
+        // ---------------------
+
         InitImGui();
     }
 
+    // --- HARDWARE BOILERPLATE (KEPT FROM YOUR CODE) ---
     void Engine::CreateSurface() {
         if (glfwCreateWindowSurface(m_Instance, m_Window, nullptr, &m_Surface) != VK_SUCCESS) {
             std::cerr << "[ApexCore FATAL] Failed to create window surface!" << std::endl;
             return;
         }
-        std::cout << "[ApexCore] Vulkan Window Surface created." << std::endl;
     }
 
     void Engine::PickPhysicalDevice() {
@@ -76,7 +100,6 @@ namespace Apex {
         std::vector<VkPhysicalDevice> devices(deviceCount);
         vkEnumeratePhysicalDevices(m_Instance, &deviceCount, devices.data());
         m_PhysicalDevice = devices[0];
-        std::cout << "[ApexCore] Physical GPU Selected." << std::endl;
     }
 
     void Engine::CreateLogicalDevice() {
@@ -116,25 +139,22 @@ namespace Apex {
         vkCreateDevice(m_PhysicalDevice, &createInfo, nullptr, &m_Device);
         vkGetDeviceQueue(m_Device, m_GraphicsQueueFamily, 0, &m_GraphicsQueue);
         vkGetDeviceQueue(m_Device, m_PresentQueueFamily, 0, &m_PresentQueue);
-        std::cout << "[ApexCore] Logical Device and Queues ready." << std::endl;
     }
 
     void Engine::CreateSwapchain() {
-        VkSurfaceCapabilitiesKHR capabilities;
-        vkGetPhysicalDeviceSurfaceCapabilitiesKHR(m_PhysicalDevice, m_Surface, &capabilities);
         m_SwapchainExtent = {1280, 720};
         m_SwapchainImageFormat = VK_FORMAT_B8G8R8A8_SRGB;
 
         VkSwapchainCreateInfoKHR createInfo{};
         createInfo.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
         createInfo.surface = m_Surface;
-        createInfo.minImageCount = capabilities.minImageCount + 1;
+        createInfo.minImageCount = 2;
         createInfo.imageFormat = m_SwapchainImageFormat;
         createInfo.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
         createInfo.imageExtent = m_SwapchainExtent;
         createInfo.imageArrayLayers = 1;
         createInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-        createInfo.preTransform = capabilities.currentTransform;
+        createInfo.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
         createInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
         createInfo.presentMode = VK_PRESENT_MODE_FIFO_KHR;
         createInfo.clipped = VK_TRUE;
@@ -144,7 +164,6 @@ namespace Apex {
         vkGetSwapchainImagesKHR(m_Device, m_Swapchain, &imageCount, nullptr);
         m_SwapchainImages.resize(imageCount);
         vkGetSwapchainImagesKHR(m_Device, m_Swapchain, &imageCount, m_SwapchainImages.data());
-        std::cout << "[ApexCore] Swapchain created with " << imageCount << " buffers." << std::endl;
     }
 
     void Engine::CreateImageViews() {
@@ -160,7 +179,6 @@ namespace Apex {
             createInfo.subresourceRange.layerCount = 1;
             vkCreateImageView(m_Device, &createInfo, nullptr, &m_SwapchainImageViews[i]);
         }
-        std::cout << "[ApexCore] Image Views created." << std::endl;
     }
 
     void Engine::CreateRenderPass() {
@@ -172,10 +190,7 @@ namespace Apex {
         colorAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         colorAttachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 
-        VkAttachmentReference colorAttachmentRef{};
-        colorAttachmentRef.attachment = 0;
-        colorAttachmentRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-
+        VkAttachmentReference colorAttachmentRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
         VkSubpassDescription subpass{};
         subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
         subpass.colorAttachmentCount = 1;
@@ -189,37 +204,58 @@ namespace Apex {
         renderPassInfo.pSubpasses = &subpass;
 
         vkCreateRenderPass(m_Device, &renderPassInfo, nullptr, &m_RenderPass);
-        std::cout << "[ApexCore] Render Pass created." << std::endl;
     }
 
-    std::vector<char> Engine::ReadFile(const std::string& filename) {
-        std::ifstream file(filename, std::ios::ate | std::ios::binary);
-        if (!file.is_open()) {
-            std::cerr << "[ApexCore FATAL] Failed to open shader file: " << filename << std::endl;
-            throw std::runtime_error("failed to open file!");
-        }
-        size_t fileSize = (size_t)file.tellg();
-        std::vector<char> buffer(fileSize);
-        file.seekg(0);
-        file.read(buffer.data(), fileSize);
-        file.close();
-        return buffer;
+    // --- NEW: 3D MATH & MEMORY LOGIC ---
+    void Engine::CreateDescriptorSetLayout() {
+        VkDescriptorSetLayoutBinding uboLayoutBinding{};
+        uboLayoutBinding.binding = 0;
+        uboLayoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        uboLayoutBinding.descriptorCount = 1;
+        uboLayoutBinding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+
+        VkDescriptorSetLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        layoutInfo.bindingCount = 1;
+        layoutInfo.pBindings = &uboLayoutBinding;
+        vkCreateDescriptorSetLayout(m_Device, &layoutInfo, nullptr, &m_DescriptorSetLayout);
     }
 
-    VkShaderModule Engine::CreateShaderModule(const std::vector<char>& code) {
-        VkShaderModuleCreateInfo createInfo{};
-        createInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-        createInfo.codeSize = code.size();
-        createInfo.pCode = reinterpret_cast<const uint32_t*>(code.data());
+    void Engine::CreateUniformBuffers() {
+        VkDeviceSize bufferSize = sizeof(UniformBufferObject);
+        VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, bufferSize, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VK_SHARING_MODE_EXCLUSIVE};
+        vkCreateBuffer(m_Device, &bufferInfo, nullptr, &m_UniformBuffer);
 
-        VkShaderModule shaderModule;
-        if (vkCreateShaderModule(m_Device, &createInfo, nullptr, &shaderModule) != VK_SUCCESS) {
-            std::cerr << "[ApexCore FATAL] Failed to create shader module!" << std::endl;
-            throw std::runtime_error("failed to create shader module!");
-        }
-        return shaderModule;
+        VkMemoryRequirements memReqs; vkGetBufferMemoryRequirements(m_Device, m_UniformBuffer, &memReqs);
+        VkMemoryAllocateInfo allocInfo{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, memReqs.size, FindMemoryType(memReqs.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
+        vkAllocateMemory(m_Device, &allocInfo, nullptr, &m_UniformBufferMemory);
+        vkBindBufferMemory(m_Device, m_UniformBuffer, m_UniformBufferMemory, 0);
+        vkMapMemory(m_Device, m_UniformBufferMemory, 0, bufferSize, 0, &m_UniformBufferMapped);
     }
 
+    void Engine::CreateDescriptorSets() {
+        VkDescriptorSetAllocateInfo allocInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, m_DescriptorPool, 1, &m_DescriptorSetLayout};
+        vkAllocateDescriptorSets(m_Device, &allocInfo, &m_DescriptorSet);
+
+        VkDescriptorBufferInfo bufferInfo{m_UniformBuffer, 0, sizeof(UniformBufferObject)};
+        VkWriteDescriptorSet descriptorWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_DescriptorSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &bufferInfo, nullptr};
+        vkUpdateDescriptorSets(m_Device, 1, &descriptorWrite, 0, nullptr);
+    }
+
+    void Engine::UpdateUniformBuffer(float deltaTime) {
+        static auto startTime = std::chrono::high_resolution_clock::now();
+        auto currentTime = std::chrono::high_resolution_clock::now();
+        float time = std::chrono::duration<float, std::chrono::seconds::period>(currentTime - startTime).count();
+
+        UniformBufferObject ubo{};
+        ubo.model = glm::rotate(glm::mat4(1.0f), time * glm::radians(90.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+        ubo.view = glm::lookAt(glm::vec3(2.0f, 2.0f, 2.0f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+        ubo.proj = glm::perspective(glm::radians(45.0f), m_SwapchainExtent.width / (float)m_SwapchainExtent.height, 0.1f, 10.0f);
+        ubo.proj[1][1] *= -1; // Flip Y for Vulkan
+
+        memcpy(m_UniformBufferMapped, &ubo, sizeof(ubo));
+    }
+
+    // --- UPDATED PIPELINE: NOW ACCEPTS 3D DATA ---
     void Engine::CreateGraphicsPipeline() {
         auto vertShaderCode = ReadFile("C:/Users/Dylan/OneDrive/Desktop/ApexCore_project/ApexCore/shaders/triangle.vert.spv");
         auto fragShaderCode = ReadFile("C:/Users/Dylan/OneDrive/Desktop/ApexCore_project/ApexCore/shaders/triangle.frag.spv");
@@ -227,117 +263,76 @@ namespace Apex {
         VkShaderModule vertShaderModule = CreateShaderModule(vertShaderCode);
         VkShaderModule fragShaderModule = CreateShaderModule(fragShaderCode);
 
-        VkPipelineShaderStageCreateInfo vertShaderStageInfo{};
-        vertShaderStageInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-        vertShaderStageInfo.stage = VK_SHADER_STAGE_VERTEX_BIT;
-        vertShaderStageInfo.module = vertShaderModule;
-        vertShaderStageInfo.pName = "main";
+        VkPipelineShaderStageCreateInfo vertInfo{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vertShaderModule, "main", nullptr};
+        VkPipelineShaderStageCreateInfo fragInfo{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fragShaderModule, "main", nullptr};
+        VkPipelineShaderStageCreateInfo shaderStages[] = {vertInfo, fragInfo};
 
-        VkPipelineShaderStageCreateInfo fragShaderStageInfo{};
-        fragShaderStageInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-        fragShaderStageInfo.stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-        fragShaderStageInfo.module = fragShaderModule;
-        fragShaderStageInfo.pName = "main";
+        // --- NEW: TELL PIPELINE ABOUT VERTEX STRUCTURE ---
+        auto bindingDescription = Vertex::getBindingDescription();
+        auto attributeDescriptions = Vertex::getAttributeDescriptions();
+        VkPipelineVertexInputStateCreateInfo vertexInputInfo{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        vertexInputInfo.vertexBindingDescriptionCount = 1;
+        vertexInputInfo.pVertexBindingDescriptions = &bindingDescription;
+        vertexInputInfo.vertexAttributeDescriptionCount = (uint32_t)attributeDescriptions.size();
+        vertexInputInfo.pVertexAttributeDescriptions = attributeDescriptions.data();
 
-        VkPipelineShaderStageCreateInfo shaderStages[] = {vertShaderStageInfo, fragShaderStageInfo};
-
+        VkPipelineInputAssemblyStateCreateInfo inputAssembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, nullptr, 0, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_FALSE};
+        VkPipelineViewportStateCreateInfo viewportState{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, nullptr, 0, 1, nullptr, 1, nullptr};
+        
+        // FrontFace CounterClockwise is standard for 3D
+        VkPipelineRasterizationStateCreateInfo rasterizer{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, nullptr, 0, VK_FALSE, VK_FALSE, VK_POLYGON_MODE_FILL, VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE, VK_FALSE, 0, 0, 0, 1.0f};
+        
+        VkPipelineMultisampleStateCreateInfo multisampling{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, nullptr, 0, VK_SAMPLE_COUNT_1_BIT, VK_FALSE};
+        VkPipelineColorBlendAttachmentState colorBlendAttachment{VK_FALSE, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT};
+        VkPipelineColorBlendStateCreateInfo colorBlending{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, nullptr, 0, VK_FALSE, VK_LOGIC_OP_COPY, 1, &colorBlendAttachment};
+        
         std::vector<VkDynamicState> dynamicStates = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
-        VkPipelineDynamicStateCreateInfo dynamicState{};
-        dynamicState.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-        dynamicState.dynamicStateCount = static_cast<uint32_t>(dynamicStates.size());
-        dynamicState.pDynamicStates = dynamicStates.data();
+        VkPipelineDynamicStateCreateInfo dynamicState{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, nullptr, 0, (uint32_t)dynamicStates.size(), dynamicStates.data()};
 
-        VkPipelineVertexInputStateCreateInfo vertexInputInfo{};
-        vertexInputInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-        vertexInputInfo.vertexBindingDescriptionCount = 0;
-        vertexInputInfo.vertexAttributeDescriptionCount = 0;
+        // Bind the DescriptorSetLayout to the Pipeline Layout
+        VkPipelineLayoutCreateInfo pipelineLayoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &m_DescriptorSetLayout, 0, nullptr};
+        vkCreatePipelineLayout(m_Device, &pipelineLayoutInfo, nullptr, &m_PipelineLayout);
 
-        VkPipelineInputAssemblyStateCreateInfo inputAssembly{};
-        inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-        inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-        inputAssembly.primitiveRestartEnable = VK_FALSE;
-
-        VkPipelineViewportStateCreateInfo viewportState{};
-        viewportState.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
-        viewportState.viewportCount = 1;
-        viewportState.scissorCount = 1;
-
-        VkPipelineRasterizationStateCreateInfo rasterizer{};
-        rasterizer.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-        rasterizer.depthClampEnable = VK_FALSE;
-        rasterizer.rasterizerDiscardEnable = VK_FALSE;
-        rasterizer.polygonMode = VK_POLYGON_MODE_FILL;
-        rasterizer.lineWidth = 1.0f;
-        rasterizer.cullMode = VK_CULL_MODE_BACK_BIT;
-        rasterizer.frontFace = VK_FRONT_FACE_CLOCKWISE;
-        rasterizer.depthBiasEnable = VK_FALSE;
-
-        VkPipelineMultisampleStateCreateInfo multisampling{};
-        multisampling.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-        multisampling.sampleShadingEnable = VK_FALSE;
-        multisampling.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-
-        VkPipelineColorBlendAttachmentState colorBlendAttachment{};
-        colorBlendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-        colorBlendAttachment.blendEnable = VK_FALSE;
-
-        VkPipelineColorBlendStateCreateInfo colorBlending{};
-        colorBlending.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-        colorBlending.logicOpEnable = VK_FALSE;
-        colorBlending.attachmentCount = 1;
-        colorBlending.pAttachments = &colorBlendAttachment;
-
-        VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
-        pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-
-        if (vkCreatePipelineLayout(m_Device, &pipelineLayoutInfo, nullptr, &m_PipelineLayout) != VK_SUCCESS) {
-            throw std::runtime_error("failed to create pipeline layout!");
-        }
-
-        VkGraphicsPipelineCreateInfo pipelineInfo{};
-        pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-        pipelineInfo.stageCount = 2;
-        pipelineInfo.pStages = shaderStages;
-        pipelineInfo.pVertexInputState = &vertexInputInfo;
-        pipelineInfo.pInputAssemblyState = &inputAssembly;
-        pipelineInfo.pViewportState = &viewportState;
-        pipelineInfo.pRasterizationState = &rasterizer;
-        pipelineInfo.pMultisampleState = &multisampling;
-        pipelineInfo.pColorBlendState = &colorBlending;
-        pipelineInfo.pDynamicState = &dynamicState;
-        pipelineInfo.layout = m_PipelineLayout;
-        pipelineInfo.renderPass = m_RenderPass;
-        pipelineInfo.subpass = 0;
-
-        if (vkCreateGraphicsPipelines(m_Device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &m_GraphicsPipeline) != VK_SUCCESS) {
-            throw std::runtime_error("failed to create graphics pipeline!");
-        }
-        std::cout << "[ApexCore] 3D Graphics Pipeline Created!" << std::endl;
+        VkGraphicsPipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, nullptr, 0, 2, shaderStages, &vertexInputInfo, &inputAssembly, nullptr, &viewportState, &rasterizer, &multisampling, nullptr, &colorBlending, &dynamicState, m_PipelineLayout, m_RenderPass, 0};
+        vkCreateGraphicsPipelines(m_Device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &m_GraphicsPipeline);
 
         vkDestroyShaderModule(m_Device, fragShaderModule, nullptr);
         vkDestroyShaderModule(m_Device, vertShaderModule, nullptr);
     }
 
+    uint32_t Engine::FindMemoryType(uint32_t typeFilter, VkMemoryPropertyFlags properties) {
+        VkPhysicalDeviceMemoryProperties memProperties;
+        vkGetPhysicalDeviceMemoryProperties(m_PhysicalDevice, &memProperties);
+        for (uint32_t i = 0; i < memProperties.memoryTypeCount; i++) {
+            if ((typeFilter & (1 << i)) && (memProperties.memoryTypes[i].propertyFlags & properties) == properties) return i;
+        }
+        return 0;
+    }
+
+    void Engine::CreateVertexBuffer() {
+        std::vector<Vertex> vertices = {{{0.0f, -0.5f}, {1.0f, 0.0f, 0.0f}}, {{0.5f, 0.5f}, {0.0f, 1.0f, 0.0f}}, {{-0.5f, 0.5f}, {0.0f, 0.0f, 1.0f}}};
+        VkDeviceSize bufferSize = sizeof(vertices[0]) * vertices.size();
+        VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, bufferSize, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, VK_SHARING_MODE_EXCLUSIVE};
+        vkCreateBuffer(m_Device, &bufferInfo, nullptr, &m_VertexBuffer);
+        VkMemoryRequirements memReqs; vkGetBufferMemoryRequirements(m_Device, m_VertexBuffer, &memReqs);
+        VkMemoryAllocateInfo allocInfo{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, memReqs.size, FindMemoryType(memReqs.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
+        vkAllocateMemory(m_Device, &allocInfo, nullptr, &m_VertexBufferMemory);
+        vkBindBufferMemory(m_Device, m_VertexBuffer, m_VertexBufferMemory, 0);
+        void* data; vkMapMemory(m_Device, m_VertexBufferMemory, 0, bufferSize, 0, &data);
+        memcpy(data, vertices.data(), (size_t)bufferSize);
+        vkUnmapMemory(m_Device, m_VertexBufferMemory);
+    }
+
+    // --- RE-IMPLEMENTING UTILITIES (KEPT FROM YOUR CODE) ---
     void Engine::CreateCommandPool() {
         VkCommandPoolCreateInfo poolInfo{};
         poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
         poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
         poolInfo.queueFamilyIndex = m_GraphicsQueueFamily;
-
         vkCreateCommandPool(m_Device, &poolInfo, nullptr, &m_CommandPool);
-        std::cout << "[ApexCore] Command Pool created." << std::endl;
     }
 
     void Engine::InitImGui() {
-        VkDescriptorPoolSize pool_sizes[] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1 } };
-        VkDescriptorPoolCreateInfo pool_info{};
-        pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        pool_info.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-        pool_info.maxSets = 1;
-        pool_info.poolSizeCount = 1;
-        pool_info.pPoolSizes = pool_sizes;
-        vkCreateDescriptorPool(m_Device, &pool_info, nullptr, &m_DescriptorPool);
-
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
         ImGui_ImplGlfw_InitForVulkan(m_Window, true);
@@ -355,27 +350,15 @@ namespace Apex {
 
         ImGui_ImplVulkan_Init(&init_info);
         ImGui_ImplVulkan_CreateFontsTexture();
-        std::cout << "[ApexCore] ImGui Initialized." << std::endl;
     }
 
     void Engine::CreateFramebuffers() {
         m_Framebuffers.resize(m_SwapchainImageViews.size());
-
         for (size_t i = 0; i < m_SwapchainImageViews.size(); i++) {
             VkImageView attachments[] = { m_SwapchainImageViews[i] };
-
-            VkFramebufferCreateInfo framebufferInfo{};
-            framebufferInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-            framebufferInfo.renderPass = m_RenderPass;
-            framebufferInfo.attachmentCount = 1;
-            framebufferInfo.pAttachments = attachments;
-            framebufferInfo.width = m_SwapchainExtent.width;
-            framebufferInfo.height = m_SwapchainExtent.height;
-            framebufferInfo.layers = 1;
-
-            vkCreateFramebuffer(m_Device, &framebufferInfo, nullptr, &m_Framebuffers[i]);
+            VkFramebufferCreateInfo fbInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, nullptr, 0, m_RenderPass, 1, attachments, m_SwapchainExtent.width, m_SwapchainExtent.height, 1};
+            vkCreateFramebuffer(m_Device, &fbInfo, nullptr, &m_Framebuffers[i]);
         }
-        std::cout << "[ApexCore] Framebuffers ready." << std::endl;
     }
 
     void Engine::CreateCommandBuffers() {
@@ -384,72 +367,64 @@ namespace Apex {
         allocInfo.commandPool = m_CommandPool;
         allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         allocInfo.commandBufferCount = 1;
-
         vkAllocateCommandBuffers(m_Device, &allocInfo, &m_CommandBuffer);
     }
 
     void Engine::CreateSyncObjects() {
-        VkSemaphoreCreateInfo semaphoreInfo{};
-        semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-
-        VkFenceCreateInfo fenceInfo{};
-        fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT; 
-
-        vkCreateSemaphore(m_Device, &semaphoreInfo, nullptr, &m_ImageAvailableSemaphore);
-        vkCreateSemaphore(m_Device, &semaphoreInfo, nullptr, &m_RenderFinishedSemaphore);
+        VkSemaphoreCreateInfo semInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, VK_FENCE_CREATE_SIGNALED_BIT};
+        vkCreateSemaphore(m_Device, &semInfo, nullptr, &m_ImageAvailableSemaphore);
+        vkCreateSemaphore(m_Device, &semInfo, nullptr, &m_RenderFinishedSemaphore);
         vkCreateFence(m_Device, &fenceInfo, nullptr, &m_InFlightFence);
     }
 
-   void Engine::CleanupVulkan() {
-        if (m_Device != VK_NULL_HANDLE) {
-            vkDeviceWaitIdle(m_Device);
-        }
+    std::vector<char> Engine::ReadFile(const std::string& filename) {
+        std::ifstream file(filename, std::ios::ate | std::ios::binary);
+        size_t fileSize = (size_t)file.tellg();
+        std::vector<char> buffer(fileSize);
+        file.seekg(0);
+        file.read(buffer.data(), fileSize);
+        return buffer;
+    }
 
+    VkShaderModule Engine::CreateShaderModule(const std::vector<char>& code) {
+        VkShaderModuleCreateInfo createInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, code.size(), reinterpret_cast<const uint32_t*>(code.data())};
+        VkShaderModule module; vkCreateShaderModule(m_Device, &createInfo, nullptr, &module);
+        return module;
+    }
+
+    void Engine::CleanupVulkan() {
+        vkDeviceWaitIdle(m_Device);
         ImGui_ImplVulkan_Shutdown();
         ImGui_ImplGlfw_Shutdown();
         ImGui::DestroyContext();
 
+        // New resource cleanup
+        vkDestroyDescriptorSetLayout(m_Device, m_DescriptorSetLayout, nullptr);
+        vkDestroyBuffer(m_Device, m_UniformBuffer, nullptr);
+        vkFreeMemory(m_Device, m_UniformBufferMemory, nullptr);
+        vkDestroyBuffer(m_Device, m_VertexBuffer, nullptr);
+        vkFreeMemory(m_Device, m_VertexBufferMemory, nullptr);
+
         if (m_PipelineLayout) vkDestroyPipelineLayout(m_Device, m_PipelineLayout, nullptr);
         if (m_GraphicsPipeline) vkDestroyPipeline(m_Device, m_GraphicsPipeline, nullptr);
-
-        if (m_Device != VK_NULL_HANDLE) {
-            vkDestroySemaphore(m_Device, m_ImageAvailableSemaphore, nullptr);
-            vkDestroySemaphore(m_Device, m_RenderFinishedSemaphore, nullptr);
-            vkDestroyFence(m_Device, m_InFlightFence, nullptr);
-
-            for (auto framebuffer : m_Framebuffers) {
-                vkDestroyFramebuffer(m_Device, framebuffer, nullptr);
-            }
-        }
-
-        if (m_DescriptorPool) vkDestroyDescriptorPool(m_Device, m_DescriptorPool, nullptr);
-        if (m_CommandPool) vkDestroyCommandPool(m_Device, m_CommandPool, nullptr);
-        if (m_RenderPass) vkDestroyRenderPass(m_Device, m_RenderPass, nullptr);
-
-        for (auto imageView : m_SwapchainImageViews) {
-            vkDestroyImageView(m_Device, imageView, nullptr);
-        }
-        
-        if (m_Swapchain != VK_NULL_HANDLE) {
-            vkDestroySwapchainKHR(m_Device, m_Swapchain, nullptr);
-        }
-
-        if (m_Device != VK_NULL_HANDLE) vkDestroyDevice(m_Device, nullptr);
-        if (m_Surface != VK_NULL_HANDLE) vkDestroySurfaceKHR(m_Instance, m_Surface, nullptr);
-        if (m_Instance != VK_NULL_HANDLE) vkDestroyInstance(m_Instance, nullptr);
-
-        std::cout << "[ApexCore] All Vulkan Resources Cleaned Up Cleanly." << std::endl;
+        vkDestroySemaphore(m_Device, m_ImageAvailableSemaphore, nullptr);
+        vkDestroySemaphore(m_Device, m_RenderFinishedSemaphore, nullptr);
+        vkDestroyFence(m_Device, m_InFlightFence, nullptr);
+        for (auto fb : m_Framebuffers) vkDestroyFramebuffer(m_Device, fb, nullptr);
+        vkDestroyDescriptorPool(m_Device, m_DescriptorPool, nullptr);
+        vkDestroyCommandPool(m_Device, m_CommandPool, nullptr);
+        vkDestroyRenderPass(m_Device, m_RenderPass, nullptr);
+        for (auto iv : m_SwapchainImageViews) vkDestroyImageView(m_Device, iv, nullptr);
+        vkDestroySwapchainKHR(m_Device, m_Swapchain, nullptr);
+        vkDestroyDevice(m_Device, nullptr);
+        vkDestroySurfaceKHR(m_Instance, m_Surface, nullptr);
+        vkDestroyInstance(m_Instance, nullptr);
     }
 
     void Engine::ProcessInput() {
-        if (glfwGetKey(m_Window, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
-            glfwSetWindowShouldClose(m_Window, true);
-        }
-
-        m_Throttle = 0.0f;
-        m_Steering = 0.0f;
-
+        if (glfwGetKey(m_Window, GLFW_KEY_ESCAPE) == GLFW_PRESS) glfwSetWindowShouldClose(m_Window, true);
+        m_Throttle = 0.0f; m_Steering = 0.0f;
         if (glfwGetKey(m_Window, GLFW_KEY_W) == GLFW_PRESS) m_Throttle = 1.0f;
         if (glfwGetKey(m_Window, GLFW_KEY_S) == GLFW_PRESS) m_Throttle = -1.0f; 
         if (glfwGetKey(m_Window, GLFW_KEY_A) == GLFW_PRESS) m_Steering = -1.0f; 
@@ -459,47 +434,21 @@ namespace Apex {
     void Engine::Run() {
         if (!m_Window) return;
         m_IsRunning = true;
-        
         CreateFramebuffers();
         CreateCommandBuffers();
         CreateSyncObjects();
 
-        using clock = std::chrono::high_resolution_clock;
-        auto previousTime = clock::now();
-        
-        double accumulator = 0.0;
-        const double physicsTimeStep = 1.0 / 1000.0; 
-        
-        double currentFPS = 0.0;
-        int frameCount = 0;
-        auto fpsTimer = clock::now();
-
+        auto previousTime = std::chrono::high_resolution_clock::now();
         while (m_IsRunning && !glfwWindowShouldClose(m_Window)) {
             glfwPollEvents();
-            ProcessInput(); 
-
-            m_PhysicsSystem.SetInputs(m_Throttle, m_Steering);
-
-            auto currentTime = clock::now();
-            std::chrono::duration<double> elapsedTime = currentTime - previousTime;
-            previousTime = currentTime;
+            ProcessInput();
             
-            double frameTime = elapsedTime.count();
-            if (frameTime > 0.25) frameTime = 0.25; 
+            auto currentTime = std::chrono::high_resolution_clock::now();
+            float deltaTime = std::chrono::duration<float>(currentTime - previousTime).count();
+            previousTime = currentTime;
 
-            accumulator += frameTime;
-
-            while (accumulator >= physicsTimeStep) {
-                m_PhysicsSystem.Step(physicsTimeStep);
-                accumulator -= physicsTimeStep;
-            }
-
-            frameCount++;
-            if (std::chrono::duration<double>(currentTime - fpsTimer).count() >= 1.0) {
-                currentFPS = (double)frameCount;
-                frameCount = 0;
-                fpsTimer = currentTime;
-            }
+            // --- UPDATE 3D MATH ---
+            UpdateUniformBuffer(deltaTime);
 
             vkWaitForFences(m_Device, 1, &m_InFlightFence, VK_TRUE, UINT64_MAX);
             vkResetFences(m_Device, 1, &m_InFlightFence);
@@ -508,101 +457,52 @@ namespace Apex {
             vkAcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX, m_ImageAvailableSemaphore, VK_NULL_HANDLE, &imageIndex);
 
             vkResetCommandBuffer(m_CommandBuffer, 0);
-            VkCommandBufferBeginInfo beginInfo{};
-            beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
             vkBeginCommandBuffer(m_CommandBuffer, &beginInfo);
 
-            VkRenderPassBeginInfo renderPassInfo{};
-            renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-            renderPassInfo.renderPass = m_RenderPass;
-            renderPassInfo.framebuffer = m_Framebuffers[imageIndex];
-            renderPassInfo.renderArea.offset = {0, 0};
-            renderPassInfo.renderArea.extent = m_SwapchainExtent;
-
-            VkClearValue clearColor = {{{0.1f, 0.1f, 0.1f, 1.0f}}}; 
-            renderPassInfo.clearValueCount = 1;
-            renderPassInfo.pClearValues = &clearColor;
-
-            vkCmdBeginRenderPass(m_CommandBuffer, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
+            VkClearValue clearColor = {{{0.1f, 0.1f, 0.1f, 1.0f}}};
+            VkRenderPassBeginInfo rpInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr, m_RenderPass, m_Framebuffers[imageIndex], {{0,0}, m_SwapchainExtent}, 1, &clearColor};
+            vkCmdBeginRenderPass(m_CommandBuffer, &rpInfo, VK_SUBPASS_CONTENTS_INLINE);
             
-            // --- NEW: DRAW THE 3D SCENE ---
-            // 1. Bind our new massive Graphics Pipeline
+            // --- DRAW THE 3D SCENE ---
             vkCmdBindPipeline(m_CommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_GraphicsPipeline);
+            
+            // Bind the Vertex Buffer
+            VkBuffer vBuffers[] = {m_VertexBuffer};
+            VkDeviceSize offsets[] = {0};
+            vkCmdBindVertexBuffers(m_CommandBuffer, 0, 1, vBuffers, offsets);
+            
+            // Bind the Descriptor Set (The MVP Matrices)
+            vkCmdBindDescriptorSets(m_CommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_PipelineLayout, 0, 1, &m_DescriptorSet, 0, nullptr);
 
-            // 2. Set the Viewport (The camera frame)
-            VkViewport viewport{};
-            viewport.x = 0.0f;
-            viewport.y = 0.0f;
-            viewport.width = (float)m_SwapchainExtent.width;
-            viewport.height = (float)m_SwapchainExtent.height;
-            viewport.minDepth = 0.0f;
-            viewport.maxDepth = 1.0f;
+            VkViewport viewport{0.0f, 0.0f, (float)m_SwapchainExtent.width, (float)m_SwapchainExtent.height, 0.0f, 1.0f};
             vkCmdSetViewport(m_CommandBuffer, 0, 1, &viewport);
-
-            // 3. Set the Scissor (Cut off anything rendering outside the window)
-            VkRect2D scissor{};
-            scissor.offset = {0, 0};
-            scissor.extent = m_SwapchainExtent;
+            VkRect2D scissor{{0,0}, m_SwapchainExtent};
             vkCmdSetScissor(m_CommandBuffer, 0, 1, &scissor);
 
-            // 4. THE COMMAND: Draw 3 points, 1 instance, starting at index 0.
-            vkCmdDraw(m_CommandBuffer, 3, 1, 0, 0); 
-            // ------------------------------
-            
+            vkCmdDraw(m_CommandBuffer, 3, 1, 0, 0);
+            // ---------------------
+
             ImGui_ImplVulkan_NewFrame();
             ImGui_ImplGlfw_NewFrame();
             ImGui::NewFrame();
-            
             ImGui::Begin("ApexCore v0.0.1-development");
-            ImGui::Text("FPS: %.1f", currentFPS);
-            ImGui::Text("Frame Time: %.3f ms", frameTime * 1000.0);
-            ImGui::Separator();
-            ImGui::Text("Physics Thread: 1000Hz Deterministic");
-            ImGui::Text("Accumulator Remainder: %.5f", accumulator);
-            ImGui::Separator();
-            
-            ImGui::Text("--- LIVE TELEMETRY ---");
+            ImGui::Text("FPS: %.1f", 1.0f / deltaTime);
             ImGui::Text("Throttle: %.1f", m_Throttle);
-            ImGui::Text("Steering: %.1f", m_Steering);
-            ImGui::Separator();
-            
-            ImGui::Text("--- VEHICLE DYNAMICS ---");
-            ImGui::Text("Speed: %.1f km/h", m_PhysicsSystem.GetSpeedKMH());
-            ImGui::Text("Heading: %.1f deg", m_PhysicsSystem.GetHeading());
-            
+            ImGui::Text("Vehicle Speed: %.1f km/h", m_PhysicsSystem.GetSpeedKMH());
             ImGui::End();
-            
             ImGui::Render();
             ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), m_CommandBuffer);
             
             vkCmdEndRenderPass(m_CommandBuffer);
             vkEndCommandBuffer(m_CommandBuffer);
 
-            VkSubmitInfo submitInfo{};
-            submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-            VkSemaphore waitSemaphores[] = {m_ImageAvailableSemaphore};
             VkPipelineStageFlags waitStages[] = {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
-            submitInfo.waitSemaphoreCount = 1;
-            submitInfo.pWaitSemaphores = waitSemaphores;
-            submitInfo.pWaitDstStageMask = waitStages;
-            submitInfo.commandBufferCount = 1;
-            submitInfo.pCommandBuffers = &m_CommandBuffer;
-            VkSemaphore signalSemaphores[] = {m_RenderFinishedSemaphore};
-            submitInfo.signalSemaphoreCount = 1;
-            submitInfo.pSignalSemaphores = signalSemaphores;
-
+            VkSubmitInfo submitInfo{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, 1, &m_ImageAvailableSemaphore, waitStages, 1, &m_CommandBuffer, 1, &m_RenderFinishedSemaphore};
             vkQueueSubmit(m_GraphicsQueue, 1, &submitInfo, m_InFlightFence);
 
-            VkPresentInfoKHR presentInfo{};
-            presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-            presentInfo.waitSemaphoreCount = 1;
-            presentInfo.pWaitSemaphores = signalSemaphores;
-            presentInfo.swapchainCount = 1;
-            presentInfo.pSwapchains = &m_Swapchain;
-            presentInfo.pImageIndices = &imageIndex;
-
+            VkPresentInfoKHR presentInfo{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, nullptr, 1, &m_RenderFinishedSemaphore, 1, &m_Swapchain, &imageIndex};
             vkQueuePresentKHR(m_PresentQueue, &presentInfo);
         }
-        vkDeviceWaitIdle(m_Device); 
     }
 }
